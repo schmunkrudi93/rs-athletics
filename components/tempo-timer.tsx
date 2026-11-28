@@ -250,7 +250,7 @@ export function TempoTimer() {
 
         <p className="text-xs text-foreground-subtle">
           Jede Phase hat einen eigenen Ton: Phasenbeginn = langer Ton, jede weitere Sekunde = kurzer
-          Klick. iPhone: Stumm-Schalter aus, sonst bleibt der Timer leise. Der Bildschirm bleibt
+          Klick. Kein Ton? Medien-Lautstärke hochdrehen (bei laufendem Timer) und ggf. Stumm-Modus aus. Der Bildschirm bleibt
           während des Satzes an.
         </p>
       </main>
