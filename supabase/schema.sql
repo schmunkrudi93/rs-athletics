@@ -306,3 +306,102 @@ insert into public.metrics (key, label, category, unit, higher_is_better, sort_o
   ('heart_rhr','Ruhepuls','health','bpm',false,40),
   ('heart_hrv','HRV (RMSSD)','health','ms',true,41)
 on conflict (key) do nothing;
+
+-- ----------------------------------------------------------------------------
+-- v6: Sprint-Splits (Zwischenzeiten aus EINEM Lauf)
+-- Im Trainingsmodus trägt man bei jeder Sprintstrecke die kürzeren Strecken
+-- als Zwischenzeiten gleich mit ein (z. B. 40 m → 5 / 10 / 20 / 30 / 40 m).
+-- Welche Strecken es gibt, ergibt sich aus den Metriken 'sprint_<n>m'.
+-- Jede Zeit bleibt ein eigenes measurement (Bestwerte/Verlauf je Strecke wie
+-- bisher); alle Zeiten desselben Laufs teilen sich eine run_id. So lässt sich
+-- später sauber zählen, wie viele Läufe/Sprintmeter es wirklich waren
+-- (ein 30-m-Lauf mit Splits = 30 m, nicht 5 + 10 + 30).
+-- null = Einzelwert ohne Lauf-Zuordnung (alle bisherigen Einträge).
+-- ----------------------------------------------------------------------------
+alter table public.measurements add column if not exists run_id uuid;
+
+create index if not exists measurements_run_id_idx
+  on public.measurements (run_id) where run_id is not null;
+
+insert into public.metrics (key, label, category, unit, higher_is_better, sort_order) values
+  ('sprint_5m','5 m','sprint','s',false,5),
+  ('sprint_40m','40 m','sprint','s',false,35)
+on conflict (key) do nothing;
+
+-- ----------------------------------------------------------------------------
+-- v7: Load-Tracker (Trainingsbelastung je Einheit)
+-- Eigene Tabelle statt measurements: eine Einheit hat viele Werte auf einmal
+-- (GPS vom STATSports-Tracker + Dauer/RPE) und keine Bestwert-Logik.
+-- GPS-Werte sind optional: Dauerlauf ohne Tracker = nur Dauer/km/RPE,
+-- Sprint Indoor = nur Dauer/RPE. Wochen/ACWR rechnet das Frontend.
+-- Coach schaltet den Reiter je Athlet frei (athletes.load_enabled).
+-- ----------------------------------------------------------------------------
+alter table public.athletes add column if not exists load_enabled boolean not null default false;
+
+create table if not exists public.load_sessions (
+  id            uuid primary key default gen_random_uuid(),
+  athlete_id    uuid not null references public.athletes(id) on delete cascade,
+  session_date  date not null default current_date,
+  -- 'run' Dauerlauf | 'intervals' Intervalle | 'sprint_field' Sprint Feld
+  -- | 'sprint_indoor' Sprint Indoor | 'team' Teamtraining
+  session_type  text not null
+    check (session_type in ('run', 'intervals', 'sprint_field', 'sprint_indoor', 'team')),
+  duration_min  numeric check (duration_min is null or duration_min > 0),
+  rpe           numeric check (rpe is null or (rpe >= 1 and rpe <= 10)),
+  -- GPS (STATSports Apex) – alle optional
+  distance_km   numeric check (distance_km is null or distance_km >= 0),
+  hsr_m         numeric check (hsr_m is null or hsr_m >= 0),         -- High Speed Running
+  high_int_m    numeric check (high_int_m is null or high_int_m >= 0), -- High Intensity Distance
+  dist_per_min  numeric check (dist_per_min is null or dist_per_min >= 0), -- m/min
+  max_speed_kmh numeric check (max_speed_kmh is null or max_speed_kmh >= 0),
+  sprints       int check (sprints is null or sprints >= 0),
+  accels        int check (accels is null or accels >= 0),
+  decels        int check (decels is null or decels >= 0),
+  -- 'manual' | später 'screenshot' (aus Bild ausgelesen, vom Athleten bestätigt)
+  source        text not null default 'manual' check (source in ('manual', 'screenshot')),
+  entered_by    text not null default 'athlete',  -- 'athlete' | 'coach'
+  note          text,
+  created_at    timestamptz default now()
+);
+
+create index if not exists load_sessions_athlete_date_idx
+  on public.load_sessions (athlete_id, session_date);
+
+revoke all on table public.load_sessions from anon;
+grant select, insert, update, delete on table public.load_sessions to authenticated;
+alter table public.load_sessions enable row level security;
+
+-- Gleiche Regeln wie measurements: Coach alles; Athlet nur eigene, selbst
+-- erfasste Einheiten (entered_by='athlete').
+drop policy if exists load_sessions_select on public.load_sessions;
+create policy load_sessions_select on public.load_sessions
+  for select to authenticated
+  using (public.is_coach() or athlete_id = public.current_athlete_id());
+
+drop policy if exists load_sessions_insert on public.load_sessions;
+create policy load_sessions_insert on public.load_sessions
+  for insert to authenticated
+  with check (
+    public.is_coach()
+    or (athlete_id = public.current_athlete_id() and entered_by = 'athlete')
+  );
+
+drop policy if exists load_sessions_update on public.load_sessions;
+create policy load_sessions_update on public.load_sessions
+  for update to authenticated
+  using (
+    public.is_coach()
+    or (athlete_id = public.current_athlete_id() and entered_by = 'athlete')
+  )
+  with check (
+    public.is_coach()
+    or (athlete_id = public.current_athlete_id() and entered_by = 'athlete')
+  );
+
+drop policy if exists load_sessions_delete on public.load_sessions;
+create policy load_sessions_delete on public.load_sessions
+  for delete to authenticated
+  using (
+    public.is_coach()
+    or (athlete_id = public.current_athlete_id() and entered_by = 'athlete')
+  );

@@ -23,6 +23,7 @@ export type Database = {
           health_enabled: boolean;
           height_cm: number | null;
           sex: 'm' | 'f' | null;
+          load_enabled: boolean;
           created_at: string;
         };
         Insert: {
@@ -37,6 +38,7 @@ export type Database = {
           health_enabled?: boolean;
           height_cm?: number | null;
           sex?: 'm' | 'f' | null;
+          load_enabled?: boolean;
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['athletes']['Insert']>;
@@ -82,6 +84,8 @@ export type Database = {
           weight: number | null;
           /** Seite bei Richtungswechsel-Tests; null = ohne Seite. */
           side: 'left' | 'right' | null;
+          /** Gemeinsame ID aller Split-Zeiten eines Sprintlaufs; null = Einzelwert. */
+          run_id: string | null;
           tested_at: string;
           entered_by: string;
           note: string | null;
@@ -95,12 +99,57 @@ export type Database = {
           reps?: number | null;
           weight?: number | null;
           side?: 'left' | 'right' | null;
+          run_id?: string | null;
           tested_at?: string;
           entered_by?: string;
           note?: string | null;
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['measurements']['Insert']>;
+        Relationships: [];
+      };
+      load_sessions: {
+        Row: {
+          id: string;
+          athlete_id: string;
+          session_date: string;
+          session_type: LoadSessionType;
+          duration_min: number | null;
+          rpe: number | null;
+          distance_km: number | null;
+          hsr_m: number | null;
+          high_int_m: number | null;
+          dist_per_min: number | null;
+          max_speed_kmh: number | null;
+          sprints: number | null;
+          accels: number | null;
+          decels: number | null;
+          source: 'manual' | 'screenshot';
+          entered_by: string;
+          note: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          athlete_id: string;
+          session_date?: string;
+          session_type: LoadSessionType;
+          duration_min?: number | null;
+          rpe?: number | null;
+          distance_km?: number | null;
+          hsr_m?: number | null;
+          high_int_m?: number | null;
+          dist_per_min?: number | null;
+          max_speed_kmh?: number | null;
+          sprints?: number | null;
+          accels?: number | null;
+          decels?: number | null;
+          source?: 'manual' | 'screenshot';
+          entered_by?: string;
+          note?: string | null;
+          created_at?: string;
+        };
+        Update: Partial<Database['public']['Tables']['load_sessions']['Insert']>;
         Relationships: [];
       };
       profiles: {
@@ -136,7 +185,11 @@ export type Database = {
   };
 };
 
+/** Art einer Load-Einheit (siehe schema.sql v7). */
+export type LoadSessionType = 'run' | 'intervals' | 'sprint_field' | 'sprint_indoor' | 'team';
+
 // Bequeme Aliase
+export type LoadSessionRow = Database['public']['Tables']['load_sessions']['Row'];
 export type AthleteRow = Database['public']['Tables']['athletes']['Row'];
 export type MetricRow = Database['public']['Tables']['metrics']['Row'];
 export type MeasurementRow = Database['public']['Tables']['measurements']['Row'];

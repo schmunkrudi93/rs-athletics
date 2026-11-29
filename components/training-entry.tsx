@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
@@ -18,6 +18,7 @@ import {
   type RecentAverage,
 } from '@/lib/metrics';
 import { supportsSide, SIDE_LABELS, type Side } from '@/lib/laterality';
+import { newRunId, resolveSplitMetrics } from '@/lib/sprint-splits';
 import { formatDelta, formatValue, initials, todayISO } from '@/lib/format';
 import { clsx } from '@/lib/clsx';
 import type { AthleteRow, MetricRow } from '@/lib/database.types';
@@ -55,6 +56,31 @@ function loadStoredParticipants(): string[] | null {
   }
 }
 
+/** Abgewählte Split-Strecken je Zielstrecke (metric_id → split-metric_ids), dauerhaft gemerkt. */
+const SPLITS_OFF_KEY = 'rs-training-splits-off';
+
+function loadSplitsOff(): Record<string, string[]> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(SPLITS_OFF_KEY) ?? '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string');
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function storeSplitsOff(value: Record<string, string[]>) {
+  try {
+    window.localStorage.setItem(SPLITS_OFF_KEY, JSON.stringify(value));
+  } catch {
+    // Privater Modus o. Ä. – dann eben ohne Merken.
+  }
+}
+
 function storeParticipants(ids: string[]) {
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(ids));
@@ -68,6 +94,36 @@ function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
+
+// --- Zahleneingabe (reine Funktionen, gelten für Einzelwert und jedes Split-Feld) ---
+
+/** Ziffer anhängen: max. Länge, max. 2 Nachkommastellen, führende Null ersetzen. */
+function withDigit(v: string, d: string): string {
+  if (v.length >= MAX_INPUT_LEN) return v;
+  const [, decimals] = v.split(',');
+  if (decimals !== undefined && decimals.length >= 2) return v;
+  if (v === '0') return d;
+  return v + d;
+}
+
+function withDecimal(v: string): string {
+  return v.includes(',') ? v : (v || '0') + ',';
+}
+
+/** Hat der Wert schon 2 Nachkommastellen? (= Split-Feld fertig → weiter zum nächsten) */
+function isComplete(v: string): boolean {
+  return (v.split(',')[1]?.length ?? 0) >= 2;
+}
+
+/** Eingabe → Zahl; leer oder ungültig → null. */
+function parseInput(v: string): number | null {
+  if (!v.trim()) return null;
+  const n = Number(v.replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Ein zu speichernder Wert (Einzelwert oder eine Split-Zeit). */
+type PendingEntry = { metric: MetricRow; value: number; side: Side | null };
 
 /** Heutiger Roh-Eintrag (für „Heute bisher" in der Namensliste). */
 type TodayRow = { id: string; athlete_id: string; metric_id: string; value: number };
@@ -313,6 +369,38 @@ function EntryScreen({
   const categoryMetrics = metrics.filter((m) => m.category === category);
   const hasSide = supportsSide(metric);
 
+  // Split-Eingabe (z. B. 30 m → 5 / 10 / 30 m desselben Laufs).
+  // `splitOptions` = alle möglichen Zwischenzeiten; abgewählte (z. B. heute keine
+  // Lichtschranke bei 20 m) werden pro Strecke gemerkt. Die Zielstrecke bleibt immer an.
+  const splitOptions = useMemo(() => resolveSplitMetrics(metric, metrics), [metric, metrics]);
+  const [splitsOff, setSplitsOff] = useState<Record<string, string[]>>(loadSplitsOff);
+  const splitMetrics = useMemo(() => {
+    if (!splitOptions || !metric) return null;
+    const off = new Set(splitsOff[metric.id] ?? []);
+    return splitOptions.filter((m) => m.id === metric.id || !off.has(m.id));
+  }, [splitOptions, splitsOff, metric]);
+
+  function toggleSplit(splitId: string) {
+    if (!metric) return;
+    const off = new Set(splitsOff[metric.id] ?? []);
+    if (off.has(splitId)) off.delete(splitId);
+    else off.add(splitId);
+    const next = { ...splitsOff, [metric.id]: [...off] };
+    setSplitsOff(next);
+    storeSplitsOff(next);
+    // Wert eines abgewählten Felds verwerfen, damit er nicht mitgespeichert wird.
+    setSplitValues((prev) => {
+      const { [splitId]: _drop, ...rest } = prev;
+      return rest;
+    });
+    setActiveSplitId(null);
+  }
+
+  const [splitValues, setSplitValues] = useState<Record<string, string>>({});
+  const [activeSplitId, setActiveSplitId] = useState<string | null>(null);
+  const activeSplit =
+    splitMetrics?.find((m) => m.id === activeSplitId) ?? splitMetrics?.[0] ?? null;
+
   // Historie einmalig laden (seitenweise – Supabase liefert max. 1000 Zeilen pro Abfrage).
   const athleteIdsKey = athletes.map((a) => a.id).join(',');
   useEffect(() => {
@@ -420,107 +508,174 @@ function EntryScreen({
   }, [todayRows, metric]);
 
   // --- Zahleneingabe ------------------------------------------------------
-  const appendDigit = useCallback((d: string) => {
+  // Im Split-Modus tippt das Ziffernfeld in das aktive Split-Feld, sonst in den Einzelwert.
+  const currentStr = splitMetrics ? (splitValues[activeSplit?.id ?? ''] ?? '') : valueStr;
+
+  function setCurrent(next: string) {
+    if (splitMetrics && activeSplit) {
+      setSplitValues((prev) => ({ ...prev, [activeSplit.id]: next }));
+    } else {
+      setValueStr(next);
+    }
+  }
+
+  function appendDigit(d: string) {
     setError(null);
-    setValueStr((v) => {
-      if (v.length >= MAX_INPUT_LEN) return v;
-      const [, decimals] = v.split(',');
-      if (decimals !== undefined && decimals.length >= 2) return v; // max. 2 Nachkommastellen
-      if (v === '0') return d; // führende Null ersetzen
-      return v + d;
-    });
-  }, []);
+    const next = withDigit(currentStr, d);
+    if (next === currentStr) return;
+    setCurrent(next);
+    // Split fertig (2 Nachkommastellen) → automatisch ins nächste Feld.
+    if (splitMetrics && activeSplit && isComplete(next)) {
+      const i = splitMetrics.findIndex((m) => m.id === activeSplit.id);
+      if (i < splitMetrics.length - 1) setActiveSplitId(splitMetrics[i + 1].id);
+    }
+  }
 
-  const appendDecimal = useCallback(() => {
-    setValueStr((v) => (v.includes(',') ? v : (v || '0') + ','));
-  }, []);
+  const appendDecimal = () => setCurrent(withDecimal(currentStr));
+  const deleteLast = () => setCurrent(currentStr.slice(0, -1));
 
-  const deleteLast = useCallback(() => setValueStr((v) => v.slice(0, -1)), []);
-
-  const value = Number(valueStr.replace(',', '.'));
   const canSave =
-    !!athlete && !!metric && valueStr.trim() !== '' && Number.isFinite(value) && value > 0;
+    !!athlete &&
+    !!metric &&
+    (splitMetrics
+      ? splitMetrics.some((m) => parseInput(splitValues[m.id] ?? '') !== null)
+      : parseInput(valueStr) !== null);
 
   // --- Speichern ----------------------------------------------------------
-  const save = useCallback(async () => {
-    if (!athlete || !metric || saving) return;
-    if (!valueStr.trim() || !Number.isFinite(value) || value <= 0) {
-      setError('Bitte einen gültigen Wert eingeben.');
-      return;
-    }
+  /** Speichert einen oder mehrere Werte (Splits) des gewählten Athleten in einem Rutsch.
+   *  Gibt true zurück, wenn alles gespeichert wurde. */
+  async function saveEntries(items: PendingEntry[], runId: string | null): Promise<boolean> {
+    if (!athlete) return false;
     setSaving(true);
     setError(null);
     const supabase = getSupabaseClient();
+    const metricIds = items.map((i) => i.metric.id);
 
-    // All-Time-Bestwert VOR dem Speichern – Basis der PB-Erkennung (wie im
+    // All-Time-Bestwerte VOR dem Speichern – Basis der PB-Erkennung (wie im
     // normalen Eintrags-Dialog: erster Wert einer Metrik zählt nicht als PB).
     const { data: priorRows } = await supabase
       .from('measurements')
-      .select('value')
+      .select('metric_id, value')
       .eq('athlete_id', athlete.id)
-      .eq('metric_id', metric.id);
-    let priorBest: number | null = null;
+      .in('metric_id', metricIds);
+    const priorBest = new Map<string, number>();
     for (const r of priorRows ?? []) {
-      if (priorBest === null || isBetter(r.value, priorBest, metric.higher_is_better)) {
-        priorBest = r.value;
-      }
+      const hib = items.find((i) => i.metric.id === r.metric_id)?.metric.higher_is_better ?? false;
+      const cur = priorBest.get(r.metric_id);
+      if (cur === undefined || isBetter(r.value, cur, hib)) priorBest.set(r.metric_id, r.value);
     }
 
-    const sideValue = hasSide && side ? side : null;
     const { data: inserted, error: insErr } = await supabase
       .from('measurements')
-      .insert({
-        athlete_id: athlete.id,
-        metric_id: metric.id,
-        value,
-        ...(sideValue ? { side: sideValue } : {}),
-        tested_at: todayISO(),
-        entered_by: 'coach',
-      })
-      .select('id')
-      .single();
+      .insert(
+        items.map((i) => ({
+          athlete_id: athlete.id,
+          metric_id: i.metric.id,
+          value: i.value,
+          ...(i.side ? { side: i.side } : {}),
+          ...(runId ? { run_id: runId } : {}),
+          tested_at: todayISO(),
+          entered_by: 'coach',
+        })),
+      )
+      .select('id, metric_id');
 
     setSaving(false);
-    if (insErr || !inserted) {
+    if (insErr || !inserted || inserted.length !== items.length) {
       setError(`Speichern fehlgeschlagen: ${insErr?.message ?? 'unbekannter Fehler'}`);
-      return;
+      return false;
     }
 
-    const isPB = priorBest !== null && isBetter(value, priorBest, metric.higher_is_better);
-    const pbDetail =
-      isPB && priorBest !== null ? formatDelta(value - priorBest, metric.unit) : null;
-    setLog((prev) => [
-      {
-        id: inserted.id,
+    // Pro Lauf kommt jede Strecke genau einmal vor → Zuordnung über metric_id.
+    const idByMetric = new Map(inserted.map((r) => [r.metric_id, r.id]));
+    const entries: LogEntry[] = items.map((i) => {
+      const prior = priorBest.get(i.metric.id);
+      const pbDetail =
+        prior !== undefined && isBetter(i.value, prior, i.metric.higher_is_better)
+          ? formatDelta(i.value - prior, i.metric.unit)
+          : null;
+      return {
+        id: idByMetric.get(i.metric.id) ?? '',
         athleteId: athlete.id,
         athleteName: athlete.full_name,
-        metric,
-        value,
-        side: sideValue,
+        metric: i.metric,
+        value: i.value,
+        side: i.side,
         pbDetail,
-      },
-      ...prev,
-    ]);
-    if (pbDetail) {
-      const verb = metric.higher_is_better ? 'besser' : 'schneller';
-      setCelebration({
-        id: inserted.id,
-        detail: `${athlete.full_name} · ${metric.label}: ${pbDetail} ${verb}`,
-      });
+      };
+    });
+    setLog((prev) => [...entries, ...prev]);
+
+    const pbs = entries.filter((e) => e.pbDetail);
+    if (pbs.length > 0) {
+      const parts = pbs.map(
+        (e) => `${e.metric.label}: ${e.pbDetail} ${e.metric.higher_is_better ? 'besser' : 'schneller'}`,
+      );
+      setCelebration({ id: pbs[0].id, detail: `${athlete.full_name} · ${parts.join(' · ')}` });
     }
-    const row = { id: inserted.id, athlete_id: athlete.id, metric_id: metric.id, value };
-    setTodayRows((prev) => [...prev, row]);
-    setHistoryRows((prev) => [...prev, { ...row, tested_at: todayISO() }]);
+
+    const rows = entries.map((e) => ({
+      id: e.id,
+      athlete_id: athlete.id,
+      metric_id: e.metric.id,
+      value: e.value,
+    }));
+    setTodayRows((prev) => [...prev, ...rows]);
+    setHistoryRows((prev) => [...prev, ...rows.map((r) => ({ ...r, tested_at: todayISO() }))]);
     // Pausen-Uhr für diesen Athleten (neu) starten.
     const savedAt = Date.now();
     setNow(savedAt);
     setLastSavedAt((prev) => new Map(prev).set(athlete.id, savedAt));
+    return true;
+  }
 
-    // Name und Übung bleiben gewählt – so lassen sich z. B. Splits (10/20/30 m)
-    // eines Athleten direkt hintereinander eintragen. Gewechselt wird per Antippen.
-    setValueStr('');
-    setSide('');
-  }, [athlete, metric, saving, valueStr, value, hasSide, side, setTodayRows]);
+  async function save() {
+    if (!athlete || !metric || saving) return;
+
+    if (splitMetrics) {
+      // Leere Felder überspringen (z. B. Lichtschranke bei 5 m nicht ausgelöst).
+      const filled = splitMetrics.filter((m) => (splitValues[m.id] ?? '').trim() !== '');
+      if (filled.length === 0) {
+        setError('Bitte mindestens eine Zeit eingeben.');
+        return;
+      }
+      const items: PendingEntry[] = [];
+      for (const m of filled) {
+        const v = parseInput(splitValues[m.id] ?? '');
+        if (v === null) {
+          setError(`Ungültiger Wert bei ${m.label}.`);
+          setActiveSplitId(m.id);
+          return;
+        }
+        // Tippfehler-Schutz: längere Strecke muss länger dauern.
+        const prev = items[items.length - 1];
+        if (prev && v <= prev.value) {
+          setError(`Zeit bei ${m.label} muss größer sein als bei ${prev.metric.label} – bitte prüfen.`);
+          setActiveSplitId(m.id);
+          return;
+        }
+        items.push({ metric: m, value: v, side: null });
+      }
+      if (await saveEntries(items, newRunId())) {
+        setSplitValues({});
+        setActiveSplitId(null);
+      }
+      return;
+    }
+
+    const v = parseInput(valueStr);
+    if (v === null) {
+      setError('Bitte einen gültigen Wert eingeben.');
+      return;
+    }
+    const sideValue = hasSide && side ? side : null;
+    if (await saveEntries([{ metric, value: v, side: sideValue }], null)) {
+      // Name und Übung bleiben gewählt – mehrere Versuche lassen sich direkt
+      // hintereinander eintragen. Gewechselt wird per Antippen.
+      setValueStr('');
+      setSide('');
+    }
+  }
 
   /** Tippfehler rückgängig machen: Eintrag wieder löschen. */
   async function undo(entry: LogEntry) {
@@ -543,20 +698,25 @@ function EntryScreen({
   const currentRecent =
     athlete && metric ? recentByKey.get(`${athlete.id}:${metric.id}`) : undefined;
 
-  // Hardware-Tastatur (z. B. am iPad-Keyboard) zusätzlich unterstützen.
+  // Hardware-Tastatur (z. B. am iPad-Keyboard) zusätzlich unterstützen. Die
+  // Handler hängen am aktuellen Render (aktives Split-Feld) → per Ref statt
+  // den Listener bei jedem Render neu anzumelden.
+  const keyHandlers = useRef({ appendDigit, appendDecimal, deleteLast, save });
+  keyHandlers.current = { appendDigit, appendDecimal, deleteLast, save };
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (/^\d$/.test(e.key)) appendDigit(e.key);
-      else if (e.key === ',' || e.key === '.') appendDecimal();
-      else if (e.key === 'Backspace') deleteLast();
-      else if (e.key === 'Enter') void save();
+      const h = keyHandlers.current;
+      if (/^\d$/.test(e.key)) h.appendDigit(e.key);
+      else if (e.key === ',' || e.key === '.') h.appendDecimal();
+      else if (e.key === 'Backspace') h.deleteLast();
+      else if (e.key === 'Enter') void h.save();
       else return;
       e.preventDefault();
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [appendDigit, appendDecimal, deleteLast, save]);
+  }, []);
 
   return (
     <main className="mx-auto grid w-full max-w-6xl flex-1 gap-4 px-4 py-4 md:grid-cols-[15rem_1fr]">
@@ -645,6 +805,10 @@ function EntryScreen({
                   key={m.id}
                   type="button"
                   onClick={() => {
+                    if (m.id !== metricId) {
+                      setSplitValues({});
+                      setActiveSplitId(null);
+                    }
                     setMetricId(m.id);
                     setSide('');
                     setError(null);
@@ -696,6 +860,92 @@ function EntryScreen({
                 </span>
               </button>
             )}
+            {splitMetrics ? (
+              <div className="card flex flex-col gap-3 px-4 py-4">
+                <p className="text-center text-sm text-foreground-muted">
+                  <span className={athlete ? 'text-foreground' : 'text-warning'}>
+                    {athlete?.full_name ?? 'Name wählen'}
+                  </span>
+                  {' · '}
+                  <span className="text-foreground">{metric?.label} mit Splits</span>
+                </p>
+                {/* Welche Zwischenzeiten werden heute gemessen? (wird gemerkt) */}
+                {splitOptions && splitOptions.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-xs text-foreground-subtle">Splits:</span>
+                    {splitOptions
+                      .filter((m) => m.id !== metric?.id)
+                      .map((m) => {
+                        const on = splitMetrics.some((s) => s.id === m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleSplit(m.id)}
+                            aria-pressed={on}
+                            className={clsx(
+                              'rounded-lg border px-2.5 py-1 text-xs font-medium transition active:scale-[0.97]',
+                              on
+                                ? 'border-accent bg-accent-soft text-foreground'
+                                : 'border-line text-foreground-subtle line-through',
+                            )}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+                <div
+                  className="grid gap-2"
+                  style={{ gridTemplateColumns: `repeat(${splitMetrics.length}, minmax(0, 1fr))` }}
+                >
+                  {splitMetrics.map((m) => {
+                    const on = m.id === activeSplit?.id;
+                    const v = splitValues[m.id] ?? '';
+                    const pb = athlete ? bestByKey.get(`${athlete.id}:${m.id}`) : undefined;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveSplitId(m.id);
+                          setError(null);
+                        }}
+                        aria-pressed={on}
+                        aria-label={`${m.label} eingeben`}
+                        className={clsx(
+                          'flex flex-col items-center gap-0.5 rounded-xl border px-2 py-3 transition active:scale-[0.98]',
+                          on
+                            ? 'border-accent bg-accent/15 ring-2 ring-accent'
+                            : 'border-line bg-surface-muted hover:border-accent/50',
+                        )}
+                      >
+                        <span className="text-xs font-medium uppercase tracking-wide text-foreground-muted">
+                          {m.label}
+                        </span>
+                        <span
+                          className={clsx(
+                            'font-display font-bold tabular-nums text-foreground',
+                            splitMetrics.length > 3 ? 'text-2xl' : 'text-3xl',
+                          )}
+                        >
+                          {v || <span className="text-foreground-subtle">–</span>}
+                        </span>
+                        {athlete && (
+                          <span className="text-[11px] tabular-nums text-foreground-muted">
+                            {pb !== undefined ? `PB ${formatValue(pb, m.unit)}` : 'noch kein Wert'}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-center text-xs text-foreground-subtle">
+                  Nach 2 Nachkommastellen geht’s ins nächste Feld · leere Felder werden übersprungen
+                </p>
+              </div>
+            ) : (
             <div className="card flex flex-col items-center gap-1 px-4 py-5 text-center">
               <p className="text-sm text-foreground-muted">
                 <span className={athlete ? 'text-foreground' : 'text-warning'}>
@@ -744,6 +994,7 @@ function EntryScreen({
                 </p>
               )}
             </div>
+            )}
 
             {hasSide && (
               <Segmented

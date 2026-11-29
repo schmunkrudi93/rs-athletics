@@ -34,7 +34,7 @@ type Props = {
 };
 
 /** Stammdaten eines Athleten korrigieren (Name/Position/Sportart/Geburtsdatum/Notiz,
- *  Health-Freischaltung inkl. Größe/Geschlecht)
+ *  Health-/Load-Freischaltung, Größe/Geschlecht)
  *  und den Login-Code ändern. Der Code IST das Login – seine Änderung läuft daher
  *  über die geschützte Server-Route (service_role), alles Übrige via RLS-Client. */
 export function AthleteEditDialog({ open, onClose, athlete, onSaved }: Props) {
@@ -44,6 +44,7 @@ export function AthleteEditDialog({ open, onClose, athlete, onSaved }: Props) {
   const [birthDate, setBirthDate] = useState('');
   const [notes, setNotes] = useState('');
   const [healthEnabled, setHealthEnabled] = useState(false);
+  const [loadEnabled, setLoadEnabled] = useState(false);
   const [heightCm, setHeightCm] = useState('');
   const [sex, setSex] = useState<'' | 'm' | 'f'>('');
   const [code, setCode] = useState('');
@@ -59,6 +60,7 @@ export function AthleteEditDialog({ open, onClose, athlete, onSaved }: Props) {
     setBirthDate(athlete.birth_date ?? '');
     setNotes(athlete.notes ?? '');
     setHealthEnabled(athlete.health_enabled === true);
+    setLoadEnabled(athlete.load_enabled === true);
     setHeightCm(athlete.height_cm != null ? String(athlete.height_cm) : '');
     setSex(athlete.sex ?? '');
     setCode(athlete.code);
@@ -124,6 +126,7 @@ export function AthleteEditDialog({ open, onClose, athlete, onSaved }: Props) {
         birth_date: birthDate || null,
         notes: notes.trim() || null,
         health_enabled: healthEnabled,
+        load_enabled: loadEnabled,
         height_cm: heightValue,
         sex: sex || null,
       })
@@ -268,6 +271,25 @@ export function AthleteEditDialog({ open, onClose, athlete, onSaved }: Props) {
           <p className="text-xs text-foreground-subtle">
             Größe &amp; Geschlecht werden nur für den Körperfett-Rechner (Navy-Formel) gebraucht.
           </p>
+        </div>
+
+        {/* Load-Reiter (Trainingsbelastung: GPS-Tracker, Dauer, RPE) je Athlet freischalten. */}
+        <div className="border-t border-line pt-4">
+          <label className="flex items-center justify-between gap-3" htmlFor="ae-load">
+            <span className="flex flex-col">
+              <span className="text-sm font-medium text-foreground">Load-Reiter</span>
+              <span className="text-xs text-foreground-subtle">
+                Einheiten mit GPS-Werten, Dauer &amp; RPE, Wochensummen
+              </span>
+            </span>
+            <input
+              id="ae-load"
+              type="checkbox"
+              checked={loadEnabled}
+              onChange={(e) => setLoadEnabled(e.target.checked)}
+              className="h-5 w-5 shrink-0 accent-accent"
+            />
+          </label>
         </div>
 
         <div className="flex flex-col gap-1.5 border-t border-line pt-4">

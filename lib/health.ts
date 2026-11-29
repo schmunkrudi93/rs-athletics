@@ -69,7 +69,7 @@ export const WEIGHT_WINDOW_MIN = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 'YYYY-MM-DD' -> Tagesnummer (UTC, zeitzonensicher für reine Datumswerte). */
-function dayNumber(iso: string): number {
+export function dayNumber(iso: string): number {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
   return Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
 }
@@ -155,14 +155,14 @@ export type WeightWeek = {
 };
 
 /** Montag (Tagesnummer) der ISO-Woche eines Tages. 1970-01-01 war ein Donnerstag. */
-function mondayOf(day: number): number {
+export function mondayOf(day: number): number {
   const weekday = (((day + 3) % 7) + 7) % 7; // 0 = Montag … 6 = Sonntag
   return day - weekday;
 }
 
 /** ISO-Kalenderwoche + Jahr zu einem Montag (Tagesnummer). Maßgeblich ist der
  *  Donnerstag der Woche: in dessen Jahr liegt die KW. */
-function isoWeekOf(monday: number): { week: number; year: number } {
+export function isoWeekOf(monday: number): { week: number; year: number } {
   const thursday = new Date((monday + 3) * DAY_MS);
   const year = thursday.getUTCFullYear();
   const jan1 = Math.round(Date.UTC(year, 0, 1) / DAY_MS);
@@ -170,7 +170,7 @@ function isoWeekOf(monday: number): { week: number; year: number } {
   return { week, year };
 }
 
-const isoOf = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+export const isoOf = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
 
 /** Wochen-Ø je KW, neueste zuerst – von der laufenden Woche zurück bis zur
  *  ersten Woche mit Eintrag (Wochen ohne Eintrag erscheinen mit count = 0). */

@@ -16,6 +16,7 @@ import { RsaTile } from '@/components/rsa-tile';
 import { RsaDetail } from '@/components/rsa-detail';
 import { HealthDetail, HealthOverview } from '@/components/health-view';
 import { HealthEntryDialog } from '@/components/health-entry-dialog';
+import { LoadView } from '@/components/load-view';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { CATEGORY_ORDER, VISIBLE_CATEGORIES, type MetricCategory } from '@/lib/constants';
 import { computeDeficits, isGamesSpeedMetric, isGamesSpeedReference } from '@/lib/games-speed';
@@ -56,7 +57,10 @@ const TrendChart = dynamic(() => import('@/components/trend-chart').then((m) => 
   loading: () => <div className="h-56 w-full animate-pulse rounded-xl bg-surface" />,
 });
 
-const CATEGORY_LABELS: Record<MetricCategory, string> = {
+/** Reiter = Metrik-Kategorien + „Load" (eigene Tabelle load_sessions, keine Metriken). */
+type Tab = MetricCategory | 'load';
+
+const CATEGORY_LABELS: Record<Tab, string> = {
   sprint: 'Sprint',
   jump: 'Sprung',
   strength: 'Kraft',
@@ -64,6 +68,7 @@ const CATEGORY_LABELS: Record<MetricCategory, string> = {
   endurance: 'Ausdauer',
   custom: 'Sonstige',
   health: 'Health',
+  load: 'Load',
 };
 
 type AthleteDashboardProps = {
@@ -103,7 +108,7 @@ export function AthleteDashboard({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [category, setCategory] = useState<MetricCategory>(VISIBLE_CATEGORIES[0]);
+  const [category, setCategory] = useState<Tab>(VISIBLE_CATEGORIES[0]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [range, setRange] = useState<Range>('3M');
   // Zeitfenster der oberen Kacheln (Bestwert je Metrik im Fenster). Eigener
@@ -223,19 +228,23 @@ export function AthleteDashboard({
   );
   const healthPageInfo = HEALTH_PAGES.find((p) => p.key === healthPage) ?? HEALTH_PAGES[0];
   const isHealthTab = category === 'health';
+  const isLoadTab = category === 'load';
 
   // Reiter nur für Kategorien zeigen, die tatsächlich (aktive) Metriken haben –
   // so erscheinen Kraft/Richtungswechsel/Ausdauer/Sonstige erst, sobald dort
   // Tests existieren, und es bleiben keine leeren Reiter stehen. Health zusätzlich
   // nur, wenn der Coach ihn für diesen Athleten freigeschaltet hat.
   const healthEnabled = athlete?.health_enabled === true;
-  const presentCategories = useMemo<MetricCategory[]>(() => {
+  // Load-Reiter (GPS/RPE je Einheit) ebenfalls nur nach Freischaltung durch den Coach.
+  const loadEnabled = athlete?.load_enabled === true;
+  const presentCategories = useMemo<Tab[]>(() => {
     const present = new Set(metrics.map((m) => m.category));
-    const ordered = CATEGORY_ORDER.filter(
+    const ordered: Tab[] = CATEGORY_ORDER.filter(
       (c) => present.has(c) && (c !== 'health' || healthEnabled),
     );
-    return ordered.length > 0 ? ordered : VISIBLE_CATEGORIES;
-  }, [metrics, healthEnabled]);
+    const base = ordered.length > 0 ? ordered : VISIBLE_CATEGORIES;
+    return loadEnabled ? [...base, 'load'] : base;
+  }, [metrics, healthEnabled, loadEnabled]);
   const categoryOptions = presentCategories.map((c) => ({ key: c, label: CATEGORY_LABELS[c] }));
 
   // Aktiven Reiter gültig halten, falls seine Kategorie wegfällt (z. B. alles archiviert).
@@ -506,7 +515,7 @@ export function AthleteDashboard({
             <div className="flex flex-col gap-3">
               <Segmented wrap options={categoryOptions} value={category} onChange={setCategory} />
 
-              {enableEntry && !isHealthTab && (
+              {enableEntry && !isHealthTab && !isLoadTab && (
                 <Button
                   onClick={() => setDialogOpen(true)}
                   disabled={loading || !athleteId}
@@ -519,6 +528,14 @@ export function AthleteDashboard({
 
             {loading ? (
               <SkeletonTiles />
+            ) : isLoadTab ? (
+              <LoadView
+                athleteId={athleteId}
+                enableEntry={enableEntry}
+                enteredBy={enteredBy}
+                // Coach darf alles korrigieren, Athlet nur selbst erfasste Einheiten (wie RLS).
+                canEdit={(s) => enteredBy === 'coach' || s.entered_by === 'athlete'}
+              />
             ) : isHealthTab ? (
               <HealthOverview
                 athlete={athlete}

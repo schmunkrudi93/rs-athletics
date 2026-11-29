@@ -495,6 +495,7 @@ function BodyFatCard({ athlete, metrics, grouped }: Shared) {
     value: Math.round(p.value * 10) / 10,
     reps: null,
     weight: null,
+    run_id: null,
     side: null,
     tested_at: p.date,
     entered_by: 'athlete',
