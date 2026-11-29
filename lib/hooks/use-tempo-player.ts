@@ -23,23 +23,31 @@ export type PlayerState = {
 
 const IDLE: PlayerState = { status: 'idle', elapsed: 0, segment: null, repsDone: 0, total: 0 };
 
+/** Ein geplanter Ton, Zeit in Sekunden ab Start-Tipp. */
+type Beep = { t: number; freq: number; type: OscillatorType; dur: number; vol: number };
+
+/** So weit (s) im Voraus werden Töne an die Audio-Ausgabe übergeben. */
+const LOOKAHEAD = 0.15;
+/** Töne, die mehr als so viel (s) zu spät dran wären, werden verworfen statt nachgeholt. */
+const LATE_TOLERANCE = 0.05;
+
 /**
  * Metronom-Engine fürs Tempotraining.
  *
- * Alle Töne werden beim Start komplett auf der Web-Audio-Uhr vorgeplant – das
- * ist sekundengenau, auch wenn der JS-Thread mal hängt. Pause = AudioContext
- * anhalten (die Uhr steht dann still), Stopp = AudioContext schließen.
- * Die Wiederholungszahl kommt per Sprachausgabe (speechSynthesis, de-DE).
+ * Takt und Anzeige laufen auf einer eigenen Uhr (performance.now). Die Töne
+ * werden jeweils kurz vorher (LOOKAHEAD) auf der Web-Audio-Uhr eingeplant – das
+ * bleibt sekundengenau. Wichtig fürs iPhone: Unterbricht iOS die Audio-Ausgabe
+ * (z. B. wegen der Sprachansage), zählt der Timer trotzdem weiter und die Töne
+ * setzen wieder ein, sobald das Audio zurück ist.
  */
 export function useTempoPlayer() {
   const [state, setState] = useState<PlayerState>(IDLE);
 
   const ctxRef = useRef<AudioContext | null>(null);
-  /** Ausgang des laufenden Satzes – null = kein Satz aktiv. */
+  /** Ausgang des laufenden Satzes – Trennen lässt alle geplanten Töne verstummen. */
   const masterRef = useRef<GainNode | null>(null);
-  /** Stummer <audio>-Loop: schaltet iOS in den Wiedergabe-Modus (Stumm-Schalter egal). */
-  const silentRef = useRef<HTMLAudioElement | null>(null);
-  const t0Ref = useRef(0);
+  const beepsRef = useRef<Beep[]>([]);
+  const nextBeepRef = useRef(0);
   const timelineRef = useRef<Segment[]>([]);
   const repTimesRef = useRef<number[]>([]);
   const announcedRef = useRef(0);
@@ -47,10 +55,13 @@ export function useTempoPlayer() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const statusRef = useRef<PlayerStatus>('idle');
+  // Eigene Uhr: Startzeitpunkt + aufsummierte Pausen (ms).
+  const startedAtRef = useRef(0);
+  const pausedAtRef = useRef(0);
+  const pausedTotalRef = useRef(0);
 
-  const setStatus = (status: PlayerStatus) => {
-    statusRef.current = status;
-  };
+  const elapsedNow = () =>
+    (performance.now() - startedAtRef.current - pausedTotalRef.current) / 1000;
 
   // --- Bildschirm wach halten (Handy im Stativ) ---------------------------
   const lockScreen = useCallback(async () => {
@@ -80,11 +91,7 @@ export function useTempoPlayer() {
     window.speechSynthesis.speak(u);
   }, []);
 
-  /**
-   * Satz beenden. Der AudioContext bleibt bestehen (iOS mag ständig neue nicht);
-   * stattdessen wird der Satz-Ausgang getrennt – damit verstummen alle noch
-   * geplanten Töne. Nach „Fertig" kurz verzögert, damit der Abschluss-Ton ausklingt.
-   */
+  /** Satz beenden; nach „Fertig" leicht verzögert, damit der Abschluss-Ton ausklingt. */
   const teardown = useCallback(
     (fadeOut = false) => {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -95,21 +102,54 @@ export function useTempoPlayer() {
         if (fadeOut) setTimeout(() => master.disconnect(), 1000);
         else master.disconnect();
       }
-      silentRef.current?.pause();
       unlockScreen();
     },
     [unlockScreen],
   );
 
-  // --- Fortschritt aus der Audio-Uhr ableiten --------------------------------
-  const tick = useCallback(() => {
+  /** Ein kurzer Ton mit schnellem Anschlag und Abklingen, `at` auf der Audio-Uhr. */
+  const playBeep = (ctx: AudioContext, master: GainNode, b: Beep, at: number) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = b.type;
+    osc.frequency.value = b.freq;
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(b.vol, at + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + b.dur);
+    osc.connect(g).connect(master);
+    osc.start(at);
+    osc.stop(at + b.dur + 0.02);
+  };
+
+  /** Fällige Töne an die Audio-Ausgabe übergeben (oder verwerfen, wenn Audio weg war). */
+  const scheduleBeeps = (elapsed: number) => {
     const ctx = ctxRef.current;
-    if (!ctx || !masterRef.current || ctx.state !== 'running') return;
-    const elapsed = Math.max(0, ctx.currentTime - t0Ref.current);
+    const master = masterRef.current;
+    const beeps = beepsRef.current;
+    if (!ctx || !master) return;
+    const audioOk = ctx.state === 'running';
+    // iOS kann die Ausgabe unterbrechen („interrupted"/„suspended") – wieder anstoßen.
+    if (!audioOk) void ctx.resume().catch(() => {});
+
+    while (nextBeepRef.current < beeps.length) {
+      const b = beeps[nextBeepRef.current];
+      if (b.t > elapsed + LOOKAHEAD) break;
+      nextBeepRef.current++;
+      if (!audioOk || b.t < elapsed - LATE_TOLERANCE) continue; // verpasst: nicht nachholen
+      playBeep(ctx, master, b, ctx.currentTime + Math.max(0, b.t - elapsed));
+    }
+  };
+
+  // --- Takt: Anzeige, Töne, Ansagen ----------------------------------------
+  const tick = useCallback(() => {
+    if (statusRef.current !== 'running') return;
+    const elapsed = Math.max(0, elapsedNow());
     const timeline = timelineRef.current;
     const total = timeline[timeline.length - 1].end;
-    const segment = timeline.find((s) => elapsed < s.end) ?? null;
 
+    scheduleBeeps(elapsed);
+
+    const segment = timeline.find((s) => elapsed < s.end) ?? null;
     const repsDone = repTimesRef.current.filter((t) => elapsed >= t).length;
     if (repsDone > announcedRef.current) {
       announcedRef.current = repsDone;
@@ -118,16 +158,22 @@ export function useTempoPlayer() {
     }
 
     if (elapsed >= total) {
-      setStatus('done');
+      // Abschluss-Dreiklang braucht noch kurz – Töne bis total + 0,5 s sind bereits geplant.
+      if (nextBeepRef.current < beepsRef.current.length && elapsed < total + 0.5) {
+        setState({ status: 'running', elapsed: total, segment: null, repsDone, total });
+        return;
+      }
+      statusRef.current = 'done';
       setState({ status: 'done', elapsed: total, segment: null, repsDone, total });
       teardown(true);
       return;
     }
     setState({ status: 'running', elapsed, segment, repsDone, total });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speak, teardown]);
 
   const stop = useCallback(() => {
-    setStatus('idle');
+    statusRef.current = 'idle';
     window.speechSynthesis?.cancel();
     teardown();
     setState(IDLE);
@@ -137,22 +183,14 @@ export function useTempoPlayer() {
     (settings: TempoSettings) => {
       stop();
 
-      // iPhone: Web-Audio ist im Stumm-Modus sonst komplett lautlos. Als
-      // „Wiedergabe" markiert, spielt es wie Musik auch bei Stumm-Schalter.
-      // (Safari 16.4+; ältere iOS-Versionen: stummer <audio>-Loop unten.)
+      // iPhone: Web-Audio ist im Stumm-Modus sonst lautlos. Als „Wiedergabe"
+      // markiert, spielt es wie Musik (Safari 16.4+).
       try {
         const nav = navigator as Navigator & { audioSession?: { type: string } };
         if (nav.audioSession) nav.audioSession.type = 'playback';
       } catch {
         // nicht unterstützt
       }
-      if (!silentRef.current) {
-        const el = new Audio(silentWavUrl());
-        el.loop = true;
-        el.setAttribute('playsinline', '');
-        silentRef.current = el;
-      }
-      void silentRef.current.play().catch(() => {});
 
       if (!ctxRef.current || ctxRef.current.state === 'closed') {
         const Ctx: typeof AudioContext =
@@ -161,7 +199,12 @@ export function useTempoPlayer() {
         ctxRef.current = new Ctx();
       }
       const ctx = ctxRef.current;
-      void ctx.resume(); // iOS: muss im Tipp-Handler passieren
+      void ctx.resume().catch(() => {}); // iOS: muss im Tipp-Handler passieren
+
+      const master = ctx.createGain();
+      master.gain.value = 0.9;
+      master.connect(ctx.destination);
+      masterRef.current = master;
 
       // iOS gibt die Sprachausgabe erst nach einem Aufruf im Tipp-Handler frei.
       voiceRef.current = settings.voice;
@@ -174,70 +217,67 @@ export function useTempoPlayer() {
       timelineRef.current = timeline;
       repTimesRef.current = repDoneTimes(timeline, settings.reps);
       announcedRef.current = 0;
-      const t0 = ctx.currentTime + 0.15;
-      t0Ref.current = t0;
 
-      const master = ctx.createGain();
-      master.gain.value = 0.9;
-      master.connect(ctx.destination);
-      masterRef.current = master;
-
-      /** Ein kurzer Ton mit schnellem Anschlag und Abklingen. */
-      const beep = (at: number, freq: number, type: OscillatorType, dur: number, vol: number) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = type;
-        osc.frequency.value = freq;
-        g.gain.setValueAtTime(0.0001, at);
-        g.gain.exponentialRampToValueAtTime(vol, at + 0.005);
-        g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-        osc.connect(g).connect(master);
-        osc.start(at);
-        osc.stop(at + dur + 0.02);
-      };
-
+      // Alle Töne des Satzes vorab berechnen (Übergabe ans Audio erst kurz vorher).
+      const beeps: Beep[] = [];
       for (const seg of timeline) {
         const len = Math.round(seg.end - seg.start);
         for (let k = 0; k < len; k++) {
-          const at = t0 + seg.start + k;
+          const t = seg.start + k;
           if (seg.kind === 'countdown') {
             // Vorlauf: neutrale Klicks, die letzten 3 etwas lauter.
             const last3 = len - k <= 3;
-            beep(at, 1200, 'sine', 0.05, last3 ? 0.35 : 0.18);
+            beeps.push({ t, freq: 1200, type: 'sine', dur: 0.05, vol: last3 ? 0.35 : 0.18 });
           } else {
             const tone = PHASE_TONE[seg.phase];
             // Phasenbeginn = langer, lauter Ton; jede weitere Sekunde = kurzer Klick.
-            if (k === 0) beep(at, tone.freq, tone.type, 0.22, 0.4);
-            else beep(at, tone.freq, tone.type, 0.045, 0.2);
+            beeps.push(
+              k === 0
+                ? { t, freq: tone.freq, type: tone.type, dur: 0.22, vol: 0.4 }
+                : { t, freq: tone.freq, type: tone.type, dur: 0.045, vol: 0.2 },
+            );
           }
         }
       }
       // Abschluss: kleiner Dreiklang nach oben.
-      const end = t0 + timeline[timeline.length - 1].end;
-      [880, 1109, 1319].forEach((f, i) => beep(end + i * 0.12, f, 'triangle', 0.25, 0.35));
+      const end = timeline[timeline.length - 1].end;
+      [880, 1109, 1319].forEach((freq, i) =>
+        beeps.push({ t: end + i * 0.12, freq, type: 'triangle', dur: 0.25, vol: 0.35 }),
+      );
+      beepsRef.current = beeps;
+      nextBeepRef.current = 0;
 
-      setStatus('running');
+      // Kleiner Vorsprung, damit der erste Klick nicht abgeschnitten wird.
+      startedAtRef.current = performance.now() + 100;
+      pausedTotalRef.current = 0;
+      statusRef.current = 'running';
       void lockScreen();
-      timerRef.current = setInterval(tick, 50);
+      timerRef.current = setInterval(tick, 25);
       tick();
     },
     [lockScreen, stop, tick],
   );
 
   const pause = useCallback(() => {
-    const ctx = ctxRef.current;
-    if (!ctx || statusRef.current !== 'running') return;
-    setStatus('paused');
-    void ctx.suspend();
+    if (statusRef.current !== 'running') return;
+    statusRef.current = 'paused';
+    pausedAtRef.current = performance.now();
+    // Bereits übergebene Töne (max. LOOKAHEAD voraus) verstummen lassen.
+    masterRef.current?.gain.setValueAtTime(0, ctxRef.current?.currentTime ?? 0);
     window.speechSynthesis?.cancel();
     setState((s) => ({ ...s, status: 'paused' }));
   }, []);
 
   const resume = useCallback(() => {
+    if (statusRef.current !== 'paused') return;
+    pausedTotalRef.current += performance.now() - pausedAtRef.current;
+    // Vor der Pause übergebene Töne sind (stumm) längst durch – Lautstärke wieder auf.
     const ctx = ctxRef.current;
-    if (!ctx || statusRef.current !== 'paused') return;
-    setStatus('running');
-    void ctx.resume();
+    if (ctx) {
+      void ctx.resume().catch(() => {});
+      masterRef.current?.gain.setValueAtTime(0.9, ctx.currentTime);
+    }
+    statusRef.current = 'running';
     void lockScreen();
     setState((s) => ({ ...s, status: 'running' }));
   }, [lockScreen]);
@@ -252,39 +292,15 @@ export function useTempoPlayer() {
   }, [lockScreen]);
 
   // Beim Verlassen der Seite alles sauber beenden.
-  useEffect(() => () => {
-    window.speechSynthesis?.cancel();
-    teardown();
-    ctxRef.current?.close().catch(() => {});
-    ctxRef.current = null;
-  }, [teardown]);
+  useEffect(
+    () => () => {
+      window.speechSynthesis?.cancel();
+      teardown();
+      ctxRef.current?.close().catch(() => {});
+      ctxRef.current = null;
+    },
+    [teardown],
+  );
 
   return { state, start, pause, resume, stop };
-}
-
-let silentUrl: string | null = null;
-
-/** URL einer 0,5 s stillen WAV-Datei (8 kHz, 8 Bit, mono) – einmal erzeugt. */
-function silentWavUrl(): string {
-  if (silentUrl) return silentUrl;
-  const samples = 4000;
-  const buf = new ArrayBuffer(44 + samples);
-  const v = new DataView(buf);
-  const str = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-  str(0, 'RIFF');
-  v.setUint32(4, 36 + samples, true);
-  str(8, 'WAVE');
-  str(12, 'fmt ');
-  v.setUint32(16, 16, true); // fmt-Blockgröße
-  v.setUint16(20, 1, true); // PCM
-  v.setUint16(22, 1, true); // mono
-  v.setUint32(24, 8000, true); // Abtastrate
-  v.setUint32(28, 8000, true); // Bytes/s
-  v.setUint16(32, 1, true); // Block-Align
-  v.setUint16(34, 8, true); // 8 Bit
-  str(36, 'data');
-  v.setUint32(40, samples, true);
-  for (let i = 0; i < samples; i++) v.setUint8(44 + i, 128); // 128 = Stille bei 8 Bit
-  silentUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-  return silentUrl;
 }
