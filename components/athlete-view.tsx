@@ -21,6 +21,7 @@ export function AthleteView() {
         enteredBy="athlete"
         enableEdit
         canEditMeasurement={(m) => m.entered_by === 'athlete'}
+        summaryHref="/einheit"
       />
     </div>
   );

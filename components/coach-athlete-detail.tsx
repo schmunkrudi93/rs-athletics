@@ -30,6 +30,7 @@ export function CoachAthleteDetail({ athleteId }: { athleteId: string }) {
         enableEntry
         enteredBy="coach"
         enableEdit
+        summaryHref={`/coach/athlet/${athleteId}/einheit`}
         footer={({ reload }) => <CoachAthleteActions athleteId={athleteId} onChanged={reload} />}
       />
     </div>

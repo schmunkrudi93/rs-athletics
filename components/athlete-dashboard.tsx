@@ -42,6 +42,7 @@ import {
   type Range,
 } from '@/lib/metrics';
 import { ageLabel, formatDate, formatPercent, formatValue, initials } from '@/lib/format';
+import { sessionDates } from '@/lib/session-summary';
 import { oneRepMaxBreakdown } from '@/lib/one-rep-max';
 import {
   asymmetrySeverity,
@@ -86,6 +87,8 @@ type AthleteDashboardProps = {
   /** Optionaler Bereich am Seitenende (z. B. Coach-Verwaltung: Archivieren/Entfernen).
    *  Als Funktion erhält er `reload`, um nach Änderungen den Kopf neu zu laden. */
   footer?: ReactNode | ((ctx: { reload: () => void }) => ReactNode);
+  /** Link zum Trainingsreport (Zusammenfassung der letzten Einheit). */
+  summaryHref?: string;
 };
 
 /**
@@ -101,6 +104,7 @@ export function AthleteDashboard({
   canEditMeasurement = () => true,
   backHref,
   footer,
+  summaryHref,
 }: AthleteDashboardProps) {
   const [athlete, setAthlete] = useState<AthleteRow | null>(null);
   const [metrics, setMetrics] = useState<MetricRow[]>([]);
@@ -156,6 +160,11 @@ export function AthleteDashboard({
   }, [athleteId, load]);
 
   const grouped = useMemo(() => groupByMetric(measurements), [measurements]);
+  /** Letzter Trainingstag (für den Report-Link); null = noch keine Werte. */
+  const lastSession = useMemo(
+    () => sessionDates(measurements, metrics)[0] ?? null,
+    [measurements, metrics],
+  );
   // Pro (Metrik, Tag) nur der Tagesbestwert. Roh-Einträge bleiben in der DB –
   // dies ist reine Anzeige-Aggregation und gilt für Kacheln, Verlauf und Graph.
   const dailyByMetric = useMemo(() => {
@@ -299,6 +308,23 @@ export function AthleteDashboard({
             </p>
           </div>
         </section>
+
+        {summaryHref && lastSession && view === 'main' && (
+          <Link
+            href={`${summaryHref}?datum=${lastSession}`}
+            className="card flex items-center justify-between gap-3 border-accent/40 bg-accent-soft px-4 py-3 transition hover:border-accent active:scale-[0.99]"
+          >
+            <span className="flex flex-col">
+              <span className="text-sm font-medium text-foreground">Trainingsreport</span>
+              <span className="text-xs text-foreground-muted">
+                Letzte Einheit · {formatDate(lastSession)}
+              </span>
+            </span>
+            <span className="text-lg text-accent" aria-hidden>
+              ›
+            </span>
+          </Link>
+        )}
 
         {loadError && (
           <div className="card border-danger/40 p-4 text-sm text-danger">
