@@ -7,6 +7,7 @@ import { Logo } from '@/components/logo';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { clsx } from '@/lib/clsx';
 import { formatDelta, formatNumber, formatValue } from '@/lib/format';
+import { isBetter } from '@/lib/metrics';
 import { SIDE_LABELS } from '@/lib/laterality';
 import {
   buildSessionSummary,
@@ -318,15 +319,8 @@ function MetricCard({ s }: { s: MetricSummary }) {
         </p>
       )}
 
-      {s.history.length >= 2 && (
-        <Sparkline
-          values={s.history.map((h) => h.value)}
-          form={s.form?.value ?? null}
-          higherIsBetter={metric.higher_is_better}
-        />
-      )}
-
-      {s.consistency !== null && <ConsistencyBar pct={s.consistency} />}
+      <AttemptStrip s={s} />
+      <TrendRow s={s} />
     </div>
   );
 }
@@ -359,84 +353,152 @@ function Figure({
 }
 
 /**
- * Mini-Verlauf der letzten Einheiten (Tagesbestwerte). Oben = besser – bei
- * Zeiten ist die Achse also umgedreht. Gestrichelt: Ø Form vor dieser Einheit.
+ * „Versuche heute" als beschriftete Leiste: jeder Versuch ein Punkt (Top-Wert
+ * hervorgehoben und beschriftet), dazu Ø Form und die Bestleistung VOR heute
+ * als Markierung. Rechts = besser – bei Zeiten liegt die schnellere Zeit rechts.
+ * So sieht man auf einen Blick: Streuung der Versuche, Abstand zur Form, Abstand zur PB.
  */
-function Sparkline({
-  values,
-  form,
-  higherIsBetter,
-}: {
-  values: number[];
-  form: number | null;
-  higherIsBetter: boolean;
-}) {
-  const W = 300;
-  const H = 56;
-  const PAD = 6;
-  const all = form !== null ? [...values, form] : values;
-  const min = Math.min(...all);
-  const max = Math.max(...all);
-  const span = max - min || 1;
-  const y = (v: number) => {
-    const t = (v - min) / span; // 0 = kleinster Wert
-    const good = higherIsBetter ? t : 1 - t; // 1 = bester Bereich
-    return PAD + (1 - good) * (H - 2 * PAD);
+function AttemptStrip({ s }: { s: MetricSummary }) {
+  const unit = s.metric.unit;
+  const hib = s.metric.higher_is_better;
+  const values = s.attempts.map((a) => a.value);
+  const form = s.form?.value ?? null;
+  const refs = [form, s.priorBest].filter((v): v is number => v !== null);
+  if (values.length < 2 && refs.length === 0) return null;
+
+  const all = [...values, ...refs];
+  const lo = Math.min(...all);
+  const hi = Math.max(...all);
+  const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.01 || 1;
+  const min = lo - pad;
+  const max = hi + pad;
+  /** Wert → Position in % (rechts = besser). */
+  const pos = (v: number) => {
+    const t = (v - min) / (max - min);
+    return (hib ? t : 1 - t) * 100;
   };
-  const x = (i: number) => PAD + (i * (W - 2 * PAD)) / Math.max(1, values.length - 1);
-  const points = values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
-  const last = values.length - 1;
+
+  const formPos = form !== null ? pos(form) : null;
+  const pbPos = s.priorBest !== null ? pos(s.priorBest) : null;
+  // Liegen Ø Form und PB dicht beieinander, kommt das PB-Label eine Zeile tiefer.
+  const pbLow = formPos !== null && pbPos !== null && Math.abs(formPos - pbPos) < 35;
 
   return (
     <div className="flex flex-col gap-1">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-14 w-full" preserveAspectRatio="none" aria-hidden>
-        {form !== null && (
-          <line
-            x1={PAD}
-            x2={W - PAD}
-            y1={y(form)}
-            y2={y(form)}
-            stroke="#5C6675"
-            strokeWidth={1}
-            strokeDasharray="4 4"
-            vectorEffect="non-scaling-stroke"
+      <div className="flex justify-between text-[11px] text-foreground-subtle">
+        <span>Versuche heute</span>
+        <span>besser →</span>
+      </div>
+      <div className={clsx('relative', pbLow ? 'h-[5.25rem]' : 'h-[4.25rem]')}>
+        <StripLabel pos={pos(s.top)} top="0rem" className="font-semibold text-foreground">
+          {formatValue(s.top, unit)}
+        </StripLabel>
+        <div className="absolute inset-x-0 top-[2rem] h-px bg-line" />
+        {formPos !== null && (
+          <div
+            className="absolute top-[1.25rem] h-6 border-l border-dashed border-foreground-subtle"
+            style={{ left: `${formPos}%` }}
           />
         )}
-        <polyline
-          points={points}
-          fill="none"
-          stroke="#2F6FC4"
-          strokeWidth={2}
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
-        <circle cx={x(last)} cy={y(values[last])} r={4} fill="#F3F6FA" stroke="#2F6FC4" strokeWidth={2} />
-      </svg>
-      <span className="text-[11px] text-foreground-subtle">
-        Letzte {values.length} Einheiten{form !== null ? ' · gestrichelt = Ø Form' : ''}
-      </span>
+        {pbPos !== null && (
+          <div
+            className="absolute top-[1.25rem] h-6 border-l-2 border-warning"
+            style={{ left: `${pbPos}%` }}
+          />
+        )}
+        {values.map((v, i) => (
+          <span
+            key={i}
+            className={clsx(
+              'absolute top-[2rem] -translate-x-1/2 -translate-y-1/2 rounded-full',
+              v === s.top ? 'h-3.5 w-3.5 bg-foreground ring-2 ring-accent' : 'h-2.5 w-2.5 bg-accent',
+            )}
+            style={{ left: `${pos(v)}%` }}
+          />
+        ))}
+        {formPos !== null && form !== null && (
+          <StripLabel pos={formPos} top="2.75rem" className="text-foreground-muted">
+            Ø Form {formatNumber(form, unit)}
+          </StripLabel>
+        )}
+        {pbPos !== null && s.priorBest !== null && (
+          <StripLabel pos={pbPos} top={pbLow ? '3.9rem' : '2.75rem'} className="text-warning">
+            {s.isPB ? 'alte PB' : 'PB'} {formatNumber(s.priorBest, unit)}
+          </StripLabel>
+        )}
+      </div>
     </div>
   );
 }
 
-/** Konstanz: wie nah der Ø aller Versuche am Top-Wert lag. */
-function ConsistencyBar({ pct }: { pct: number }) {
+function StripLabel({
+  pos,
+  top,
+  className,
+  children,
+}: {
+  pos: number;
+  top: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="flex items-center gap-3">
-      <span className="text-[11px] text-foreground-muted">Konstanz</span>
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-muted">
-        {/* Skala ab 90 %: darunter ist es ohnehin „wackelig" – so werden Unterschiede sichtbar. */}
-        <div
-          className="h-full rounded-full bg-accent"
-          style={{ width: `${Math.max(4, Math.min(100, ((pct - 90) / 10) * 100))}%` }}
-        />
+    <span
+      className={clsx('absolute -translate-x-1/2 whitespace-nowrap text-[11px] tabular-nums', className)}
+      // Am Rand nicht aus der Karte laufen lassen.
+      style={{ left: `${Math.min(88, Math.max(12, pos))}%`, top }}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** Tagesbestwerte der letzten bis zu 5 Einheiten als Zahlen, mit ↑/↓ zur Einheit davor. */
+function TrendRow({ s }: { s: MetricSummary }) {
+  const unit = s.metric.unit;
+  const hib = s.metric.higher_is_better;
+  const items = s.history.slice(-5);
+  if (items.length < 2) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[11px] text-foreground-subtle">Bestwert der letzten Einheiten</span>
+      <div
+        className="grid gap-1"
+        style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+      >
+        {items.map((h, i) => {
+          const isToday = i === items.length - 1;
+          const prev = items[i - 1];
+          const up = prev && isBetter(h.value, prev.value, hib);
+          const down = prev && isBetter(prev.value, h.value, hib);
+          return (
+            <div
+              key={h.date}
+              className={clsx(
+                'flex flex-col items-center rounded-lg py-1.5',
+                isToday ? 'bg-accent-soft ring-1 ring-accent/50' : 'bg-surface-muted',
+              )}
+            >
+              <span className="text-[10px] text-foreground-subtle">
+                {isToday ? 'heute' : shortDate(h.date)}
+              </span>
+              <span className="text-sm font-semibold tabular-nums text-foreground">
+                {formatNumber(h.value, unit)}
+                {up && <span className="ml-0.5 text-[10px] text-success">↑</span>}
+                {down && <span className="ml-0.5 text-[10px] text-danger">↓</span>}
+              </span>
+            </div>
+          );
+        })}
       </div>
-      <span className="w-12 text-right text-xs font-semibold tabular-nums text-foreground">
-        {formatNumber(pct, '%')} %
-      </span>
     </div>
   );
+}
+
+/** „2026-11-20" → „20.11." */
+function shortDate(iso: string): string {
+  const [, m, d] = iso.split('-');
+  return `${d}.${m}.`;
 }
 
 /** Split-Tabelle: ein Lauf pro Zeile, Spalten = Strecken; Tagesbeste je Strecke hervorgehoben. */

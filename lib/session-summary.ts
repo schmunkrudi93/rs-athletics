@@ -43,8 +43,8 @@ export type MetricSummary = {
   isPB: boolean;
   /** Verbesserung ggü. alter Bestleistung (vorzeichenbehaftet). */
   pbDelta: number | null;
-  /** Konstanz in % (Ø im Verhältnis zum Top-Wert, 100 = alle gleich gut); erst ab 2 Versuchen. */
-  consistency: number | null;
+  /** Bestleistung VOR diesem Tag; null = erster Wert überhaupt. */
+  priorBest: number | null;
   /** Tagesbestwerte der letzten Einheiten bis inkl. dieses Tages, aufsteigend. */
   history: { date: string; value: number }[];
 };
@@ -133,10 +133,7 @@ function summarizeMetric(metric: MetricRow, allRows: MeasurementRow[], date: str
     aboveForm: form ? isBetter(top, form.value, hib) : null,
     isPB,
     pbDelta: isPB && priorBest !== null ? top - priorBest : null,
-    consistency:
-      attempts.length >= 2 && top > 0 && avg > 0
-        ? Math.min(100, (hib ? avg / top : top / avg) * 100)
-        : null,
+    priorBest,
     history: daily
       .filter((r) => dayKey(r.tested_at) <= date)
       .slice(-HISTORY_SESSIONS)
