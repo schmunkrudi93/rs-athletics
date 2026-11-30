@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Segmented } from '@/components/ui/segmented';
 import { LoadEntryDialog } from '@/components/load-entry-dialog';
+import { LoadOverview } from '@/components/load-overview';
+import { LoadPlanning } from '@/components/load-planning';
+import { LoadHistory } from '@/components/load-history';
 import { clsx } from '@/lib/clsx';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { formatDate, formatNumber, todayISO } from '@/lib/format';
@@ -20,8 +24,9 @@ type Props = {
 const nf = (v: number, digits = 0) => formatNumber(Number(v.toFixed(digits)), '');
 
 /**
- * Load-Reiter, Stufe 1: Einheiten erfassen und je Kalenderwoche auflisten
- * (Summen wie in der alten Excel). ACWR/Ampel folgt als eigene Übersicht.
+ * Load-Reiter: „Übersicht" (Ampel/ACWR/Topspeed-Reiz – Entscheidungen zuerst),
+ * „Planung" (Basiswoche ± 5/10/20 %), „Verlauf" (Wochen-Diagramm, Z-Scores, Monate)
+ * und „Einheiten" (je Kalenderwoche mit Summen wie in der alten Excel).
  * Lädt seine Daten selbst (eigene Tabelle load_sessions, RLS wie measurements).
  */
 export function LoadView({
@@ -35,6 +40,7 @@ export function LoadView({
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<LoadSessionRow | null>(null);
+  const [page, setPage] = useState<'overview' | 'planning' | 'history' | 'sessions'>('overview');
 
   const load = useCallback(async () => {
     const { data, error: err } = await getSupabaseClient()
@@ -70,12 +76,30 @@ export function LoadView({
         </Button>
       )}
 
+      <Segmented
+        wrap
+        options={[
+          { key: 'overview', label: 'Übersicht' },
+          { key: 'planning', label: 'Planung' },
+          { key: 'history', label: 'Verlauf' },
+          { key: 'sessions', label: 'Einheiten' },
+        ]}
+        value={page}
+        onChange={setPage}
+      />
+
       {error ? (
         <div className="card border-danger/40 p-4 text-sm text-danger">
           Einheiten konnten nicht geladen werden: {error}
         </div>
       ) : loading ? (
         <div className="card h-40 animate-pulse bg-surface" />
+      ) : page === 'overview' ? (
+        <LoadOverview sessions={sessions} />
+      ) : page === 'planning' ? (
+        <LoadPlanning sessions={sessions} />
+      ) : page === 'history' ? (
+        <LoadHistory sessions={sessions} />
       ) : weeks.length === 0 ? (
         <div className="card p-6 text-center text-sm text-foreground-muted">
           Noch keine Einheiten. Trag die erste Einheit ein – Sprint, Lauf oder Teamtraining.

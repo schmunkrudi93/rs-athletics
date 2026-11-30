@@ -6,6 +6,7 @@ import { TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { Button } from '@/components/ui/button';
 import { AthleteCreateDialog } from '@/components/athlete-create-dialog';
+import { PushToggle } from '@/components/push-toggle';
 import { useRequireRole } from '@/lib/hooks/use-require-role';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { initials } from '@/lib/format';
@@ -51,7 +52,10 @@ export function CoachView() {
 
   return (
     <div className="min-h-dvh pb-12">
-      <TopBar />
+      {/* Glocke: Push bei neuen Load-Einheiten der Athleten (je Gerät). */}
+      <TopBar>
+        <PushToggle />
+      </TopBar>
 
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-5">
         <div className="flex flex-wrap items-end justify-between gap-3">

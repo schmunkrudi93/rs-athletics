@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { clsx } from '@/lib/clsx';
 import { getSupabaseClient } from '@/lib/supabase/client';
+import { notifyLoadSession } from '@/lib/push-client';
 import { todayISO } from '@/lib/format';
 import { GPS_FIELDS, gpsModeFor, LOAD_TYPES, type LoadField } from '@/lib/load';
 import type { LoadSessionRow, LoadSessionType } from '@/lib/database.types';
@@ -117,11 +118,19 @@ export function LoadEntryDialog({ open, onClose, athleteId, enteredBy, session, 
     setSaving(true);
     setError(null);
     const supabase = getSupabaseClient();
-    const { error: dbErr } = session
-      ? await supabase.from('load_sessions').update(row).eq('id', session.id)
-      : await supabase
-          .from('load_sessions')
-          .insert({ ...row, athlete_id: athleteId, entered_by: enteredBy, source: 'manual' });
+    let dbErr: { message: string } | null = null;
+    if (session) {
+      ({ error: dbErr } = await supabase.from('load_sessions').update(row).eq('id', session.id));
+    } else {
+      const { data, error } = await supabase
+        .from('load_sessions')
+        .insert({ ...row, athlete_id: athleteId, entered_by: enteredBy, source: 'manual' })
+        .select('id')
+        .single();
+      dbErr = error;
+      // Neue Einheit vom Athleten -> Coach per Push informieren (Server prüft & rechnet Ampel).
+      if (data && enteredBy === 'athlete') notifyLoadSession(data.id);
+    }
     setSaving(false);
     if (dbErr) {
       setError(`Speichern fehlgeschlagen: ${dbErr.message}`);
@@ -156,7 +165,9 @@ export function LoadEntryDialog({ open, onClose, athleteId, enteredBy, session, 
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <div className="flex flex-col gap-1.5">
+          {/* min-w-0 + appearance-none: iOS Safari gibt <input type="date"> sonst
+              eine Mindestbreite, die über die Grid-Spalte ins Nachbarfeld ragt. */}
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label className={LABEL} htmlFor="le-date">
               Datum
             </label>
@@ -166,10 +177,13 @@ export function LoadEntryDialog({ open, onClose, athleteId, enteredBy, session, 
               value={date}
               max={todayISO()}
               onChange={(e) => setDate(e.target.value)}
-              className={FIELD}
+              className={clsx(
+                FIELD,
+                'min-w-0 appearance-none text-left [&::-webkit-date-and-time-value]:text-left',
+              )}
             />
           </div>
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label className={LABEL} htmlFor="le-duration">
               Dauer (min)
             </label>
