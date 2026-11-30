@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Schriften + Logo fürs Teilen-Bild (per fs gelesen) in die Serverless-Funktion packen.
+  outputFileTracingIncludes: {
+    '/api/report-image': ['./public/fonts/*.woff', './public/brand/rs-horizontal.svg'],
+  },
   async headers() {
     return [
       {

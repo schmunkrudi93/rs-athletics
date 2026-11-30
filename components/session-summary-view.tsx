@@ -11,7 +11,10 @@ import { isBetter } from '@/lib/metrics';
 import { SIDE_LABELS } from '@/lib/laterality';
 import {
   buildSessionSummary,
+  formatLongDate,
   sessionDates,
+  summaryHeadline,
+  summarySubline,
   type MetricSummary,
   type SprintRun,
 } from '@/lib/session-summary';
@@ -136,6 +139,7 @@ export function SessionSummaryView({
           </div>
 
           <SessionSummaryCard summary={summary} firstName={firstName} />
+          <ShareImageButton key={current} athleteId={athleteId} date={current} firstName={firstName} />
         </>
       )}
     </main>
@@ -162,9 +166,9 @@ export function SessionSummaryCard({
         </div>
         <div>
           <h1 className="font-display text-3xl font-bold leading-tight text-foreground">
-            {headline(summary.totals.pbs, firstName, summary)}
+            {summaryHeadline(summary, firstName)}
           </h1>
-          <p className="mt-1 text-sm text-foreground-muted">{subline(summary)}</p>
+          <p className="mt-1 text-sm text-foreground-muted">{summarySubline(summary)}</p>
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(5rem,1fr))] gap-2">
           {summary.totals.sprintRuns > 0 && (
@@ -206,35 +210,97 @@ export function SessionSummaryCard({
 }
 
 // ---------------------------------------------------------------------------
-// Texte
+// Teilen als Bild
 // ---------------------------------------------------------------------------
 
-function headline(pbs: number, firstName: string, summary: ReturnType<typeof buildSessionSummary>): string {
-  const name = firstName ? `, ${firstName}` : '';
-  if (pbs > 1) return `${pbs} Bestleistungen${name}!`;
-  if (pbs === 1) return `Neue Bestleistung${name}!`;
-  const compared = summary?.categories.flatMap((c) => c.metrics).filter((m) => m.aboveForm !== null) ?? [];
-  const above = compared.filter((m) => m.aboveForm).length;
-  if (compared.length > 0 && above * 2 >= compared.length) return `Starke Einheit${name}`;
-  return `Deine Einheit${name}`;
-}
+/**
+ * Lädt das Report-Bild (PNG, Story-Format) vom Server und öffnet das Teilen-Menü
+ * (WhatsApp, AirDrop, Fotos …). Ohne Teilen-Funktion (z. B. Desktop) → Download.
+ *
+ * iOS erlaubt navigator.share nur kurz nach einem Tipp. Dauert das Erzeugen zu
+ * lange, ist das Bild danach fertig und ein zweiter Tipp teilt sofort.
+ */
+function ShareImageButton({
+  athleteId,
+  date,
+  firstName,
+}: {
+  athleteId: string;
+  date: string;
+  firstName: string;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-/** Kurzüberblick, z. B. „3 Übungen · 11 Versuche". */
-function subline(summary: NonNullable<ReturnType<typeof buildSessionSummary>>): string {
-  const exercises = summary.categories.reduce((n, c) => n + c.metrics.length, 0);
-  return [
-    `${exercises} ${exercises === 1 ? 'Übung' : 'Übungen'}`,
-    `${summary.totals.attempts} ${summary.totals.attempts === 1 ? 'Versuch' : 'Versuche'}`,
-  ].join(' · ');
-}
+  async function loadImage(): Promise<File | null> {
+    const supabase = getSupabaseClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) {
+      setError('Nicht angemeldet – bitte neu einloggen.');
+      return null;
+    }
+    const res = await fetch(`/api/report-image?athlete=${athleteId}&datum=${date}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      setError('Bild konnte nicht erstellt werden.');
+      return null;
+    }
+    const blob = await res.blob();
+    const name = `RS-Report${firstName ? `-${firstName}` : ''}-${date}.png`;
+    const f = new File([blob], name, { type: 'image/png' });
+    setFile(f);
+    return f;
+  }
 
-function formatLongDate(iso: string): string {
-  return new Intl.DateTimeFormat('de-DE', {
-    weekday: 'short',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).format(new Date(`${iso}T12:00:00`));
+  async function share(f: File) {
+    if (navigator.canShare?.({ files: [f] })) {
+      try {
+        await navigator.share({ files: [f], title: 'Trainingsreport' });
+      } catch (e) {
+        // Abbrechen ist kein Fehler; NotAllowed = Tipp zu lange her → erneut tippen.
+        if (e instanceof DOMException && e.name === 'NotAllowedError') {
+          setError('Bild ist fertig – nochmal tippen zum Teilen.');
+        }
+      }
+      return;
+    }
+    const url = URL.createObjectURL(f);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function onClick() {
+    if (busy) return;
+    setError(null);
+    if (file) {
+      await share(file);
+      return;
+    }
+    setBusy(true);
+    const f = await loadImage();
+    setBusy(false);
+    if (f) await share(f);
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => void onClick()}
+        disabled={busy}
+        className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 font-medium text-white transition hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+      >
+        {busy ? 'Bild wird erstellt …' : file ? 'Bild teilen' : 'Als Bild teilen'}
+      </button>
+      {error && <p className="text-center text-xs text-foreground-muted">{error}</p>}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------

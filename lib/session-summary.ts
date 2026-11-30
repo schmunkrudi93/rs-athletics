@@ -217,3 +217,43 @@ export function buildSessionSummary(
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Texte (geteilt von Report-Seite und Teilen-Bild)
+// ---------------------------------------------------------------------------
+
+/** Überschrift, z. B. „Neue Bestleistung, Lena!" oder „Starke Einheit, Lena". */
+export function summaryHeadline(summary: SessionSummary, firstName: string): string {
+  const name = firstName ? `, ${firstName}` : '';
+  const pbs = summary.totals.pbs;
+  if (pbs > 1) return `${pbs} Bestleistungen${name}!`;
+  if (pbs === 1) return `Neue Bestleistung${name}!`;
+  const compared = summary.categories.flatMap((c) => c.metrics).filter((m) => m.aboveForm !== null);
+  const above = compared.filter((m) => m.aboveForm).length;
+  if (compared.length > 0 && above * 2 >= compared.length) return `Starke Einheit${name}`;
+  return `Deine Einheit${name}`;
+}
+
+/** Kurzüberblick, z. B. „3 Übungen · 11 Versuche". */
+export function summarySubline(summary: SessionSummary): string {
+  const exercises = summary.categories.reduce((n, c) => n + c.metrics.length, 0);
+  return [
+    `${exercises} ${exercises === 1 ? 'Übung' : 'Übungen'}`,
+    `${summary.totals.attempts} ${summary.totals.attempts === 1 ? 'Versuch' : 'Versuche'}`,
+  ].join(' · ');
+}
+
+/** „2026-11-27" → „Fr., 27.11.2026". */
+export function formatLongDate(iso: string): string {
+  return new Intl.DateTimeFormat('de-DE', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date(`${iso}T12:00:00`));
+}
+
+/** Vorname für die Ansprache. */
+export function firstNameOf(fullName: string | null | undefined): string {
+  return fullName?.trim().split(/\s+/)[0] ?? '';
+}
