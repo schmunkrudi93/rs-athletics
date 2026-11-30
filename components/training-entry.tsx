@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { NumericKeypad } from '@/components/numeric-keypad';
 import { Fireworks } from '@/components/fireworks';
 import { Button } from '@/components/ui/button';
+import { Modal } from '@/components/ui/modal';
 import { Segmented } from '@/components/ui/segmented';
 import { useRequireRole } from '@/lib/hooks/use-require-role';
 import { getSupabaseClient } from '@/lib/supabase/client';
@@ -154,6 +156,7 @@ export function TrainingEntry() {
 
   const [phase, setPhase] = useState<'select' | 'entry'>('select');
   const [participants, setParticipants] = useState<string[]>([]);
+  const [endOpen, setEndOpen] = useState(false);
 
   const load = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -199,13 +202,29 @@ export function TrainingEntry() {
   return (
     <div className="flex min-h-dvh flex-col">
       <TopBar>
-        <Link
-          href="/coach"
-          className="inline-flex h-9 select-none items-center justify-center rounded-xl border border-line bg-surface px-3 text-sm font-medium text-foreground transition hover:border-accent/50 active:scale-[0.98]"
-        >
-          Beenden
-        </Link>
+        {phase === 'entry' ? (
+          <button
+            type="button"
+            onClick={() => setEndOpen(true)}
+            className="inline-flex h-9 select-none items-center justify-center rounded-xl border border-accent/50 bg-accent-soft px-3 text-sm font-medium text-foreground transition hover:border-accent active:scale-[0.98]"
+          >
+            Training beenden
+          </button>
+        ) : (
+          <Link
+            href="/coach"
+            className="inline-flex h-9 select-none items-center justify-center rounded-xl border border-line bg-surface px-3 text-sm font-medium text-foreground transition hover:border-accent/50 active:scale-[0.98]"
+          >
+            Beenden
+          </Link>
+        )}
       </TopBar>
+
+      <EndTrainingDialog
+        open={endOpen}
+        onClose={() => setEndOpen(false)}
+        athletes={athletes.filter((a) => todayRows.some((r) => r.athlete_id === a.id))}
+      />
 
       {loadError ? (
         <div className="card m-4 border-danger/40 p-4 text-sm text-danger">
@@ -1083,6 +1102,111 @@ function EntryScreen({
         />
       )}
     </main>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Training beenden → Trainingsreport per Push an alle mit Werten von heute
+// ---------------------------------------------------------------------------
+
+type ReportPushResult = { athleteId: string; name: string; devices: number };
+
+function EndTrainingDialog({
+  open,
+  onClose,
+  athletes,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Athleten mit mindestens einem Wert von heute. */
+  athletes: AthleteRow[];
+}) {
+  const router = useRouter();
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [results, setResults] = useState<ReportPushResult[] | null>(null);
+
+  async function send() {
+    setSending(true);
+    setError(null);
+    const supabase = getSupabaseClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    const res = await fetch('/api/push/training-report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token ?? ''}` },
+      body: JSON.stringify({ date: todayISO(), athleteIds: athletes.map((a) => a.id) }),
+    }).catch(() => null);
+    setSending(false);
+    if (!res?.ok) {
+      setError('Senden fehlgeschlagen – bitte nochmal versuchen.');
+      return;
+    }
+    const body = (await res.json()) as { results: ReportPushResult[] };
+    setResults(body.results);
+  }
+
+  const finish = () => router.push('/coach');
+  const reached = results?.filter((r) => r.devices > 0) ?? [];
+  const missed = results?.filter((r) => r.devices === 0) ?? [];
+
+  return (
+    <Modal open={open} onClose={sending ? () => {} : onClose} title="Training beenden">
+      <div className="flex flex-col gap-4">
+        {results ? (
+          <>
+            <p className="text-sm text-foreground-muted">
+              Trainingsreport an {reached.length} von {results.length} geschickt.
+            </p>
+            <ul className="flex flex-col gap-1.5 text-sm">
+              {results.map((r) => (
+                <li key={r.athleteId} className="flex items-center justify-between gap-3">
+                  <span className="truncate text-foreground">{r.name}</span>
+                  {r.devices > 0 ? (
+                    <span className="shrink-0 text-success">✓ zugestellt</span>
+                  ) : (
+                    <span className="shrink-0 text-warning">kein Push aktiviert</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {missed.length > 0 && (
+              <p className="text-xs text-foreground-subtle">
+                Ohne Push sehen sie den Report trotzdem in der App (Karte „Trainingsreport“ im
+                Dashboard). Push aktivieren: App vom Home-Bildschirm öffnen → Glocke oben.
+              </p>
+            )}
+            <Button size="lg" onClick={finish}>
+              Fertig
+            </Button>
+          </>
+        ) : athletes.length === 0 ? (
+          <>
+            <p className="text-sm text-foreground-muted">Heute wurden noch keine Werte eingetragen.</p>
+            <Button size="lg" onClick={finish}>
+              Beenden
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-foreground-muted">
+              {athletes.length === 1 ? '1 Athlet hat' : `${athletes.length} Athleten haben`} heute
+              Werte. Jeder bekommt eine Push-Nachricht, die direkt seinen Trainingsreport öffnet.
+            </p>
+            <p className="text-sm text-foreground">{athletes.map((a) => a.full_name).join(', ')}</p>
+            {error && <p className="text-sm text-danger">{error}</p>}
+            <div className="flex flex-col gap-2">
+              <Button size="lg" onClick={() => void send()} disabled={sending}>
+                {sending ? 'Wird gesendet …' : 'Reports senden & beenden'}
+              </Button>
+              <Button variant="outline" onClick={finish} disabled={sending}>
+                Ohne Senden beenden
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 

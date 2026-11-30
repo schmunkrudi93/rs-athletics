@@ -1,6 +1,7 @@
 'use client';
 
 import { LogoutFooter, TopBar } from '@/components/top-bar';
+import { PushToggle } from '@/components/push-toggle';
 import { LoadingScreen } from '@/components/loading-screen';
 import { AthleteDashboard } from '@/components/athlete-dashboard';
 import { useRequireRole } from '@/lib/hooks/use-require-role';
@@ -14,7 +15,10 @@ export function AthleteView() {
 
   return (
     <div className="min-h-dvh pb-12">
-      <TopBar />
+      {/* Glocke: Push für den Trainingsreport nach jeder Einheit (je Gerät). */}
+      <TopBar>
+        <PushToggle />
+      </TopBar>
       <AthleteDashboard
         athleteId={athleteId}
         enableEntry
