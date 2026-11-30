@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { Button } from '@/components/ui/button';
 import { AthleteCreateDialog } from '@/components/athlete-create-dialog';
@@ -144,6 +144,7 @@ export function CoachView() {
       </main>
 
       <AthleteCreateDialog open={dialogOpen} onClose={() => setDialogOpen(false)} onCreated={load} />
+      <LogoutFooter />
     </div>
   );
 }

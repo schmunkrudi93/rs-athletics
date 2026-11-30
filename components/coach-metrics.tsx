@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { Button } from '@/components/ui/button';
 import { MetricCreateDialog } from '@/components/metric-create-dialog';
@@ -158,6 +158,7 @@ export function CoachMetrics() {
       </main>
 
       <MetricCreateDialog open={dialogOpen} onClose={() => setDialogOpen(false)} onCreated={load} />
+      <LogoutFooter />
     </div>
   );
 }

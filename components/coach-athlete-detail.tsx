@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { AthleteDashboard } from '@/components/athlete-dashboard';
 import { AthleteEditDialog } from '@/components/athlete-edit-dialog';
@@ -33,6 +33,7 @@ export function CoachAthleteDetail({ athleteId }: { athleteId: string }) {
         summaryHref={`/coach/athlet/${athleteId}/einheit`}
         footer={({ reload }) => <CoachAthleteActions athleteId={athleteId} onChanged={reload} />}
       />
+      <LogoutFooter />
     </div>
   );
 }

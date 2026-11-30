@@ -1,6 +1,6 @@
 'use client';
 
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { AthleteDashboard } from '@/components/athlete-dashboard';
 import { useRequireRole } from '@/lib/hooks/use-require-role';
@@ -23,6 +23,7 @@ export function AthleteView() {
         canEditMeasurement={(m) => m.entered_by === 'athlete'}
         summaryHref="/einheit"
       />
+      <LogoutFooter />
     </div>
   );
 }

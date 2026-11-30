@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { clsx } from '@/lib/clsx';
@@ -265,6 +265,7 @@ export function TempoTimer() {
           onRestart={() => player.start(settings)}
         />
       )}
+      <LogoutFooter />
     </div>
   );
 }

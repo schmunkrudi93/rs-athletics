@@ -11,7 +11,7 @@ const HINT: Partial<Record<PushState, string>> = {
   unsupported: 'Dieser Browser unterstützt keine Benachrichtigungen.',
 };
 
-/** Glocke: Push-Benachrichtigungen auf diesem Gerät an/aus (z. B. neue Load-Einheiten). */
+/** Glocke: Push-Benachrichtigungen auf diesem Gerät an/aus (Coach: neue Load-Einheiten; Athlet: Trainingsreport). */
 export function PushToggle() {
   const [state, setState] = useState<PushState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,8 +50,9 @@ export function PushToggle() {
         disabled={busy}
         aria-pressed={on}
         aria-label={on ? 'Benachrichtigungen ausschalten' : 'Benachrichtigungen einschalten'}
+        title={on ? 'Benachrichtigungen an' : 'Benachrichtigungen aus'}
         className={clsx(
-          'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition disabled:opacity-50',
+          'grid h-9 w-9 place-items-center rounded-xl border transition disabled:opacity-50',
           on
             ? 'border-accent/50 bg-accent-soft text-accent'
             : 'border-line bg-surface text-foreground-muted hover:border-accent/50',
@@ -62,7 +63,6 @@ export function PushToggle() {
           <path d="M6.5 13.5a1.5 1.5 0 0 0 3 0" />
           {!on && <path d="M2 2l12 12" />}
         </svg>
-        {on ? 'Push an' : 'Push'}
       </button>
       {message && (
         <p className="absolute right-0 top-11 z-30 w-64 rounded-lg border border-line bg-background-elevated p-2.5 text-xs text-foreground-muted shadow-card">

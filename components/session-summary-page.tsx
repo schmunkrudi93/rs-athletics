@@ -1,6 +1,6 @@
 'use client';
 
-import { TopBar } from '@/components/top-bar';
+import { LogoutFooter, TopBar } from '@/components/top-bar';
 import { LoadingScreen } from '@/components/loading-screen';
 import { SessionSummaryView } from '@/components/session-summary-view';
 import { useRequireRole } from '@/lib/hooks/use-require-role';
@@ -25,6 +25,7 @@ export function AthleteSessionSummaryPage({ datum }: { datum?: string }) {
         backHref="/athlet"
         backLabel="Dashboard"
       />
+      <LogoutFooter />
     </div>
   );
 }
@@ -43,6 +44,7 @@ export function CoachSessionSummaryPage({ athleteId, datum }: { athleteId: strin
         backHref={`/coach/athlet/${athleteId}`}
         backLabel="Profil"
       />
+      <LogoutFooter />
     </div>
   );
 }
